@@ -6,9 +6,9 @@ import api from "../api.js";
 
 // these are hard-coded ids for the moment
 // user_branch_id
-const UserBranchID = '09f6bc30-291d-4e1e-b30a-2a74a551c765';
+const UserBranchID = '0ca58dd2-df98-42ee-b0a4-f6b43c00a3d8';
 // branch_id
-const BranchID = 'ee9e5aec-6165-4c2f-a1ec-910ef7e0f9c8';
+const BranchID = '03a897a0-e271-4174-aed2-d283a888dbae';
 
 
 export default function Products() {
