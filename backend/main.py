@@ -14,7 +14,7 @@ app = FastAPI()
 # accessing the application
 # port the frontend is running on
 origins = [
-     "http://localhost:5173", "http://127.0.0.1:5173"
+     "http://localhost:5173", "http://127.0.0.1:5173" # so the vite dev server can call teh api from either origin
  ]
 
 # Adding CORS middleware to block unauthorised websites, endpoints, or servers from accessing the API
@@ -77,7 +77,7 @@ class ListingItemAvailable(BaseModel):
     listing_line_item_id: str
     product_id: str
     product_name: str
-    quantity: int
+    quantity: int # This now represents quantity available, not quantity inputted!
 
 
 class ListingAvailable(BaseModel):
@@ -100,10 +100,14 @@ class Claim(BaseModel):
 class ClaimOutput(BaseModel):
     claim_id: str
 
+# User Story 4: Editing the Items
+
+
+
 
 # The below code defines the endpoints
 # This is adapted from (Tech With Tim, 2024)
-#
+# NOTE ANYTHING WITH CUR. EXECUTE, ETC GOTTEN FROM NURALNINE VID
 @app.get("/get_products", response_model=List[BranchProducts])  # get endpoint that will return all the products for the branch
 def get_products(
         branch_id: str = Query(..., description="Branch ID to get products for"),
@@ -146,17 +150,12 @@ def make_listing(payload: Listing, conn=Depends(get_conn)):
             )
             listing_id = cur.fetchone()[0]
 
-            # Insert line items
-            values = [
-                (listing_id, item.product_id, item.quantity)
-                for item in payload.items
-                 ]
             cur.executemany(
                 """
                 INSERT INTO listing_line_item (listing_id, product_id, quantity)
                 VALUES (%s, %s, %s)
                 """,
-                values,
+                [(listing_id, it.product_id, it.quantity) for it in payload.items],
             )
 
     return ListingOutput(listing_id=str(listing_id))
@@ -180,32 +179,41 @@ def list_claimable_listings(conn=Depends(get_conn)):
 
         listing_ids = [row[0] for row in listings]
 
-         # fetching all line items for these listings
+        # fetching all line items for these listings, returning the available quantity
+        # Available_qty function adapted from (W3 Schools, 2025)
         cur.execute("""
             SELECT
-            li.listing_id, li.listing_line_item_id, li.product_id, p.product_name, li.quantity
-            FROM listing_line_item li
-            JOIN product p ON p.product_id = li.product_id
-            WHERE li.listing_id= ANY(%s::uuid[])
+            lli.listing_id, lli.listing_line_item_id, lli.product_id, p.product_name,
+            GREATEST(lli.quantity - COALESCE(SUM(lci.quantity), 0),0) AS available_qty
+            FROM listing_line_item lli
+            JOIN product p ON p.product_id = lli.product_id
+            LEFT JOIN listing_claim_item lci ON lci.listing_line_item_id = lli.listing_line_item_id
+            WHERE lli.listing_id= ANY(%s::uuid[])
+            GROUP BY lli.listing_id, lli.listing_line_item_id, lli.product_id, p.product_name, lli.quantity
+            HAVING (lli.quantity - COALESCE(SUM(lci.quantity), 0)) >=1 --only items with quantity available
             ORDER BY p.product_name
         """, (listing_ids,))
         rows = cur.fetchall()
 
     # grouping items by listing_id
     items_by_listing = {}
-    for lid, li_id, pid, pname, qty in rows:
+    for lid, lli_id, pid, pname, qty in rows:
         items_by_listing.setdefault(lid, []).append(
             ListingItemAvailable(
-                listing_line_item_id=str(li_id),
+                listing_line_item_id=str(lli_id),
                 product_id=str(pid),
                 product_name=pname,
-                quantity=int(qty),
+                quantity=int(qty),  # this now maps to available_qty in the above SQL
 
             )
         )
     # response
     listing_list: List[ListingAvailable] = []
     for lid, org_name, bname in listings:
+        # if no items found, returns empty list
+        items = items_by_listing.get(lid, [])
+        if not items:
+            continue
         listing_list.append(
             ListingAvailable(
                 listing_id=str(lid),
@@ -216,7 +224,8 @@ def list_claimable_listings(conn=Depends(get_conn)):
         )
     return listing_list
 
-#  Making a claim
+
+#  Making a claim, preventing over-claims
 @app.post("/claims", response_model=ClaimOutput)
 def create_claim(payload: Claim, conn=Depends(get_conn)):
     if not payload.items:
@@ -224,6 +233,7 @@ def create_claim(payload: Claim, conn=Depends(get_conn)):
 
     with conn:
         with conn.cursor() as cur:
+            # Creating the claim, generating a unique id
             cur.execute(
                 """
                 INSERT INTO claim (user_id)
@@ -234,20 +244,65 @@ def create_claim(payload: Claim, conn=Depends(get_conn)):
             )
             claim_id = cur.fetchone()[0]
 
-            # add claim items
-            values = [
-                (claim_id, it.listing_line_item_id, it.quantity)
-                for it in payload.items
-            ]
-            cur.executemany(
-                """
-                INSERT INTO listing_claim_item (claim_id, listing_line_item_id, quantity)
-                VALUES (%s, %s, %s)
-                """,
-                values,
-            )
+            # Checking availability of each claim item as it is requested
+            # NOTE: the error here is adapted from ()
+            for it in payload.items:
+                if it.quantity < 0:
+                    raise HTTPException(400, "Quantity must be >=0")
+
+                # Locking the listing line item row to avoid race conditions while we check availability(Yamamoto, 2025)
+                # Preventing two claim requests for the same items at the same time
+                cur.execute(
+                    """
+                    SELECT quantity
+                    FROM listing_line_item
+                    WHERE listing_line_item_id=%s
+                    FOR UPDATE 
+                    """,
+                    (it.listing_line_item_id,),
+                )
+                # NOTE: source!!
+                # Confirming if the row exists
+                # Returns none if the listing_line_item_id does not reference an existing listing line item
+                # row is the tuple returned by cur.fetchone from the above cur.execute statement (storing only the quantity)
+                row = cur.fetchone()
+                if row is None:
+                    raise HTTPException(404, f"listing line item not found: {it.listing_line_item_id}")
+                listed_qty = int(row[0])
+
+                # how much has already been claimed on this specific line item?
+                # the coalesce function returns the first non-null value
+                # NOTE: REFERENCE THESE
+                cur.execute(
+                    """
+                    SELECT COALESCE(SUM(quantity), 0) 
+                    FROM listing_claim_item
+                    WHERE listing_line_item_id = %s
+                    """,
+                    (it.listing_line_item_id,),
+                )
+                claimed_qty = int(cur.fetchone()[0])
+
+                available = listed_qty - claimed_qty
+                if it.quantity > available:
+                    raise HTTPException(
+                        400,
+                        f"Not enough available for item {it.listing_line_item_id}"
+                        f"(Requested {it.quantity}, but only {available} available of this item"
+                    )
+                # Adding the values per item in listing_claim_item table
+                cur.execute(
+                    """
+                    INSERT INTO listing_claim_item (claim_id, listing_line_item_id, quantity)
+                    VALUES (%s, %s, %s)
+                    """,
+                    (claim_id, it.listing_line_item_id, it.quantity),
+                )
     return ClaimOutput(claim_id=str(claim_id))
 
+
+
+# NOTE SOURCE CHATGPT CONVO - ADD THE SOURCE
 @app.get("/", tags=["meta"])
 def root():
     return {"status": "ok", "docs": "/docs"}
@@ -260,7 +315,6 @@ if __name__ == "__main__":
 # REFERENCES
 # Tech With Tim, (2024, November 19). How to Create a FastAPI & React Project-Python Backend + React Frontend.
 # Retrieved from youtube.com: https://www.youtube.com/watch?v=aSdVU9-SxH4
-
 # NeuralNine. (2023, March 7). PostgreSQL in Python. Retrieved from youttube.com: https://www.youtube.com/watch?v=miEFm1CyjfM&t=33s
-
-
+# W3 Schools. (2025, November 16). SQL Server COALESCE() Function. Retrieved from w3schools.com: https://www.w3schools.com/sql/func_sqlserver_coalesce.asp
+# Yamamoto, T. (2025, August 22). Preventing Race Conditions with SELECT FOR UPDATE in Web Applications. Retrieved from leapcell.io: https://leapcell.io/blog/preventing-race-conditions-with-select-for-update-in-web-applications
