@@ -1,5 +1,6 @@
 # This is the main backend python file for WasteNot
 # This code is adapted from video "how to create a Fast APi & React Project" (Tech With Tim, 2024)
+# The database interactions for this code were adapted from (NeuralNine, 2025)
 # My own database and models were used, the video acted as a guide to understand the imports, models and endpoints
 import uvicorn
 from fastapi import FastAPI, Depends, HTTPException, Query
@@ -131,13 +132,12 @@ class CancelListingOutput(BaseModel):
 
 # The below code defines the endpoints
 # This is adapted from (Tech With Tim, 2024)
-# NOTE ANYTHING WITH CUR. EXECUTE, ETC GOTTEN FROM NURALNINE VID
 @app.get("/get_products", response_model=List[BranchProducts])  # get endpoint that will return all the products for the branch
 def get_products(
         branch_id: str = Query(..., description="Branch ID to get products for"),
         conn=Depends(get_conn),
 ):
-
+        # Database interaction (NeuralNine, 2023)
         with conn, conn.cursor() as cur:
             cur.execute(
             """
@@ -204,7 +204,6 @@ def list_claimable_listings(conn=Depends(get_conn)):
         listing_ids = [row[0] for row in listings]
 
         # fetching all line items for these listings, returning the available quantity
-        # Available_qty function adapted from (W3 Schools, 2025) - NOTE this may have changed since
         cur.execute("""
             SELECT
             lli.listing_id, lli.listing_line_item_id, lli.product_id, p.product_name,
@@ -248,7 +247,7 @@ def list_claimable_listings(conn=Depends(get_conn)):
 
 # Listings per branch
 @app.get("/get_listings",
-         response_model=List[ListingAvailable])  # get endpoint that will return all the products for the branch
+         response_model=List[ListingAvailable])  # get endpoint that will return all the listings for the branch
 def get_listings_by_branch(
         branch_id: str = Query(..., description="Branch ID to get listings for"),
         conn=Depends(get_conn),
@@ -312,13 +311,11 @@ def get_listings_by_branch(
 
 
 # Editing Listings
-# NOTE -source for the app.patch
-# NOTE- WANT THE SAME SOURCES FOR THE FOR UPDATE THING !!
 @app.patch("/listing/items", response_model=UpdateListingOutput)
 def update_listing_items(payload: UpdateListingInput, conn=Depends(get_conn)):
     with conn:
         with conn.cursor() as cur:
-            # Lock the listing row while we are updating
+            # Lock the listing row while we are updating to prevent race conditions (Yamamoto, 2025)
             cur.execute(
                 """
                 SELECT listing_id
@@ -402,7 +399,6 @@ def create_claim(payload: Claim, conn=Depends(get_conn)):
             claim_id = cur.fetchone()[0]
 
             # Checking availability of each claim item as it is requested
-            # NOTE: the error here is adapted from ()
             for it in payload.items:
                 if it.quantity < 0:
                     raise HTTPException(400, "Quantity must be >=0")
@@ -418,7 +414,7 @@ def create_claim(payload: Claim, conn=Depends(get_conn)):
                     """,
                     (it.listing_line_item_id,),
                 )
-                # NOTE: source!!
+
                 # Confirming if the row exists
                 # Returns none if the listing_line_item_id does not reference an existing listing line item
                 # row is the tuple returned by cur.fetchone from the above cur.execute statement (storing only the quantity)
@@ -426,16 +422,14 @@ def create_claim(payload: Claim, conn=Depends(get_conn)):
                 if row is None:
                     raise HTTPException(404, f"listing line item not found: {it.listing_line_item_id}")
 
-                # **
                 remaining = int(row[0])
                 if it.quantity > remaining:
                     raise HTTPException(
                         400,
                         f"Not enough available for item {it.listing_line_item_id}"
-                        f"(Requested {it.quantity}, but only {remaining} available of this item"
+                        f"(Requested {it.quantity}, but only {remaining} available of this item)."
                     )
 
-                # **
                 # Updating remaining quantity into the table
                 cur.execute(
                     """
@@ -446,26 +440,7 @@ def create_claim(payload: Claim, conn=Depends(get_conn)):
                     (it.quantity, it.listing_line_item_id)
                 )
 
-                # how much has already been claimed on this specific line item?
-                # the coalesce function returns the first non-null value
-                # NOTE: REFERENCE THESE
-                # cur.execute(
-                #     """
-                #     SELECT COALESCE(SUM(quantity), 0)
-                #     FROM listing_claim_item
-                #     WHERE listing_line_item_id = %s
-                #     """,
-                #     (it.listing_line_item_id,),
-                # )
-                # claimed_qty = int(cur.fetchone()[0])
 
-                # available = listed_qty - claimed_qty
-                # if it.quantity > available:
-                #     raise HTTPException(
-                #         400,
-                #         f"Not enough available for item {it.listing_line_item_id}"
-                #         f"(Requested {it.quantity}, but only {available} available of this item"
-                #     )
                 # Adding the values per item in listing_claim_item table
                 cur.execute(
                     """
@@ -477,8 +452,7 @@ def create_claim(payload: Claim, conn=Depends(get_conn)):
     return ClaimOutput(claim_id=str(claim_id))
 
 
-
-# NOTE SOURCE CHATGPT CONVO - ADD THE SOURCE
+# Testing suggested by ChatGPT (ChatGPT, 2025)
 @app.get("/", tags=["meta"])
 def root():
     return {"status": "ok", "docs": "/docs"}
@@ -489,8 +463,10 @@ if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
 
 # REFERENCES
-# Tech With Tim, (2024, November 19). How to Create a FastAPI & React Project-Python Backend + React Frontend.
-# Retrieved from youtube.com: https://www.youtube.com/watch?v=aSdVU9-SxH4
-# NeuralNine. (2023, March 7). PostgreSQL in Python. Retrieved from youttube.com: https://www.youtube.com/watch?v=miEFm1CyjfM&t=33s
+# ChatGPT. (2025, November 7). Retrieved from chatgpt.com: https://chatgpt.com/c/69176485-1458-8331-b053-4df0abe35697
+# ChatGPT. (2025, November 11). Retrieved from chatgpt.com: https://chatgpt.com/c/69203ef4-2430-8326-be09-e8e39fed78c5
+# NeuralNine. (2023, March 7). PostgreSQL in Python. Retrieved from youtube.com: https://www.youtube.com/watch?v=miEFm1CyjfM&t=33s
+# Tim, T. W. (2024, November 19). How to Create a FastAPI & React Project-Python Backend + React Frontend. Retrieved from youtube.com: https://www.youtube.com/watch?v=aSdVU9-SxH4
 # W3 Schools. (2025, November 16). SQL Server COALESCE() Function. Retrieved from w3schools.com: https://www.w3schools.com/sql/func_sqlserver_coalesce.asp
 # Yamamoto, T. (2025, August 22). Preventing Race Conditions with SELECT FOR UPDATE in Web Applications. Retrieved from leapcell.io: https://leapcell.io/blog/preventing-race-conditions-with-select-for-update-in-web-applications
+
