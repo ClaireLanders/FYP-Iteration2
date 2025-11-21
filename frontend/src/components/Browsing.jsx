@@ -9,7 +9,7 @@ import api from '../api.js';
 // charity user from my db
 const USER_ID = '10e30991-20d0-4580-a48e-6664cab10323';
 
-//
+// NOTE: use state - ref
 export default function Browse() {
   const [listings, setListings] = useState([]); // all listings are fetched from the api
   const [claimQty, setClaimQty] = useState({}); // what the user inputs into the boxes

@@ -5,7 +5,7 @@ import uvicorn
 from fastapi import FastAPI, Depends, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import List
+from typing import List, Optional
 import psycopg2  # Postgres Driver
 
 # Setting up FastAPI
@@ -82,8 +82,8 @@ class ListingItemAvailable(BaseModel):
 
 class ListingAvailable(BaseModel):
     listing_id: str
-    org_name: str
-    branch_name: str
+    org_name: Optional[str] = None
+    branch_name: Optional[str] = None
     items: List[ListingItemAvailable]
 
 
@@ -100,7 +100,31 @@ class Claim(BaseModel):
 class ClaimOutput(BaseModel):
     claim_id: str
 
+
 # User Story 4: Editing the Items
+class UpdateLineItem(BaseModel):
+    listing_line_item_id: str
+    quantity: int  # new remaining quantity for this line item
+
+
+class UpdateListingInput(BaseModel):
+    user_branch_id: str
+    listing_id: str
+    items: List[UpdateLineItem]
+
+
+class UpdateListingOutput(BaseModel):
+    updated_amt: int
+
+
+class CancelListing(BaseModel):
+    user_branch_id: str
+    listing_id: str
+
+
+class CancelListingOutput(BaseModel):
+    listing_id: str
+    zeroed_amt: int
 
 
 
@@ -180,17 +204,15 @@ def list_claimable_listings(conn=Depends(get_conn)):
         listing_ids = [row[0] for row in listings]
 
         # fetching all line items for these listings, returning the available quantity
-        # Available_qty function adapted from (W3 Schools, 2025)
+        # Available_qty function adapted from (W3 Schools, 2025) - NOTE this may have changed since
         cur.execute("""
             SELECT
             lli.listing_id, lli.listing_line_item_id, lli.product_id, p.product_name,
-            GREATEST(lli.quantity - COALESCE(SUM(lci.quantity), 0),0) AS available_qty
+            lli.quantity AS available_qty
             FROM listing_line_item lli
             JOIN product p ON p.product_id = lli.product_id
-            LEFT JOIN listing_claim_item lci ON lci.listing_line_item_id = lli.listing_line_item_id
             WHERE lli.listing_id= ANY(%s::uuid[])
-            GROUP BY lli.listing_id, lli.listing_line_item_id, lli.product_id, p.product_name, lli.quantity
-            HAVING (lli.quantity - COALESCE(SUM(lci.quantity), 0)) >=1 --only items with quantity available
+            AND lli.quantity >=1 --only items with quantity available
             ORDER BY p.product_name
         """, (listing_ids,))
         rows = cur.fetchall()
@@ -219,13 +241,148 @@ def list_claimable_listings(conn=Depends(get_conn)):
                 listing_id=str(lid),
                 org_name=org_name,
                 branch_name=bname,
-                items = items_by_listing.get(lid, [])  # empty list if no items
+                items = items
             )
         )
     return listing_list
 
+# Listings per branch
+@app.get("/get_listings",
+         response_model=List[ListingAvailable])  # get endpoint that will return all the products for the branch
+def get_listings_by_branch(
+        branch_id: str = Query(..., description="Branch ID to get listings for"),
+        conn=Depends(get_conn),
+):
+    with conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT l.listing_id
+            FROM listing l 
+            JOIN user_branch ub ON ub.user_branch_id = l.user_branch_id
+            JOIN branch b ON b.branch_id = ub.branch_id
+            WHERE b.branch_id = %s
+            ORDER BY l.listing_id
 
-#  Making a claim, preventing over-claims
+            """,
+            (branch_id,),
+        )
+        listing_rows = cur.fetchall()
+        if not listing_rows:
+            return[]
+
+        listing_ids = [row[0] for row in listing_rows]
+
+        # Fetching the line items
+        cur.execute(
+            """
+            SELECT lli.listing_id, lli.listing_line_item_id, lli.product_id, p.product_name,lli.quantity AS available_qty
+            FROM listing_line_item lli
+            JOIN product p ON p.product_id = lli.product_id
+            WHERE lli.listing_id = ANY(%s::uuid[])
+            AND lli.quantity >= 1
+            ORDER BY p.product_name
+            """,
+            (listing_ids,))
+        item_rows = cur.fetchall()
+
+        # Grouping items by listing_id
+        items_by_listing = {}
+        for lid, lli_id, pid, pname, qty in item_rows:
+            items_by_listing.setdefault(lid, []).append(
+                ListingItemAvailable(
+                    listing_line_item_id=str(lli_id),
+                    product_id=str(pid),
+                    product_name=pname,
+                    quantity=int(qty),
+                )
+            )
+        # Response
+        output: List[ListingAvailable] = []
+        for (lid,) in listing_rows:  # '(,)' so lid is the uuid, not the tuple
+            items = items_by_listing.get(lid, [])
+            if not items:
+                continue
+            output.append(
+                ListingAvailable(
+                    listing_id=str(lid),
+                    items=items,
+                )
+            )
+    return output
+
+
+# Editing Listings
+# NOTE -source for the app.patch
+# NOTE- WANT THE SAME SOURCES FOR THE FOR UPDATE THING !!
+@app.patch("/listing/items", response_model=UpdateListingOutput)
+def update_listing_items(payload: UpdateListingInput, conn=Depends(get_conn)):
+    with conn:
+        with conn.cursor() as cur:
+            # Lock the listing row while we are updating
+            cur.execute(
+                """
+                SELECT listing_id
+                FROM listing
+                WHERE listing_id = %s AND user_branch_id = %s
+                FOR UPDATE
+                """,
+                (payload.listing_id, payload.user_branch_id))
+            row = cur.fetchone()
+            if row is None:
+                raise HTTPException(404, "Listing not found for this branch")
+
+            # Validating Inputs
+            for it in payload.items:
+                if it.quantity < 0:
+                    raise HTTPException(400, "Quantity must be >= 0")
+
+            updated = 0
+            for it in payload.items:
+                # Only updating items that are in this listing
+                cur.execute(
+                    """
+                    UPDATE listing_line_item
+                    SET quantity = %s
+                    WHERE listing_id = %s 
+                    AND listing_line_item_id = %s
+                    """, (it.quantity, payload.listing_id, it.listing_line_item_id),
+                )
+                updated += cur.rowcount
+    return UpdateListingOutput(updated_amt=updated)
+
+# Canceling a Listing
+@app.post("/listing/cancel", response_model= CancelListingOutput)
+def cancel_listing(payload: CancelListing, conn=Depends(get_conn)):
+    with conn:
+        with conn.cursor() as cur:
+            # Locking listing row:
+            cur.execute(
+                """
+                SELECT listing_id
+                FROM listing
+                WHERE listing_id = %s
+                AND user_branch_id = %s
+                FOR UPDATE            
+                """,
+                (payload.listing_id, payload.user_branch_id)
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise HTTPException(404, "Listing not found for this branch")
+
+            # Set remaining quantities to zero
+            cur.execute(
+                """
+                UPDATE listing_line_item
+                SET quantity = 0
+                WHERE listing_id = %s
+                """,
+                (payload.listing_id,)
+            )
+            zeroed = cur.rowcount
+    return CancelListingOutput(listing_id=str(payload.listing_id), zeroed_amt=zeroed)
+
+# Making a claim, preventing over-claims
 @app.post("/claims", response_model=ClaimOutput)
 def create_claim(payload: Claim, conn=Depends(get_conn)):
     if not payload.items:
@@ -268,28 +425,47 @@ def create_claim(payload: Claim, conn=Depends(get_conn)):
                 row = cur.fetchone()
                 if row is None:
                     raise HTTPException(404, f"listing line item not found: {it.listing_line_item_id}")
-                listed_qty = int(row[0])
+
+                # **
+                remaining = int(row[0])
+                if it.quantity > remaining:
+                    raise HTTPException(
+                        400,
+                        f"Not enough available for item {it.listing_line_item_id}"
+                        f"(Requested {it.quantity}, but only {remaining} available of this item"
+                    )
+
+                # **
+                # Updating remaining quantity into the table
+                cur.execute(
+                    """
+                    UPDATE listing_line_item
+                    SET quantity = quantity - %s
+                    WHERE listing_line_item_id = %s
+                    """,
+                    (it.quantity, it.listing_line_item_id)
+                )
 
                 # how much has already been claimed on this specific line item?
                 # the coalesce function returns the first non-null value
                 # NOTE: REFERENCE THESE
-                cur.execute(
-                    """
-                    SELECT COALESCE(SUM(quantity), 0) 
-                    FROM listing_claim_item
-                    WHERE listing_line_item_id = %s
-                    """,
-                    (it.listing_line_item_id,),
-                )
-                claimed_qty = int(cur.fetchone()[0])
+                # cur.execute(
+                #     """
+                #     SELECT COALESCE(SUM(quantity), 0)
+                #     FROM listing_claim_item
+                #     WHERE listing_line_item_id = %s
+                #     """,
+                #     (it.listing_line_item_id,),
+                # )
+                # claimed_qty = int(cur.fetchone()[0])
 
-                available = listed_qty - claimed_qty
-                if it.quantity > available:
-                    raise HTTPException(
-                        400,
-                        f"Not enough available for item {it.listing_line_item_id}"
-                        f"(Requested {it.quantity}, but only {available} available of this item"
-                    )
+                # available = listed_qty - claimed_qty
+                # if it.quantity > available:
+                #     raise HTTPException(
+                #         400,
+                #         f"Not enough available for item {it.listing_line_item_id}"
+                #         f"(Requested {it.quantity}, but only {available} available of this item"
+                #     )
                 # Adding the values per item in listing_claim_item table
                 cur.execute(
                     """

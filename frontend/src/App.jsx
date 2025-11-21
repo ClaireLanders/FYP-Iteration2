@@ -5,6 +5,7 @@ import React from 'react';
 import './App.css';
 import Products from './components/Listing.jsx';
 import Browse from './components/Browsing.jsx';
+import EditListings from './components/ManageListings.jsx';
 
 const App = () => {
   return (
@@ -15,6 +16,8 @@ const App = () => {
       <main>
         {/*shop worker: create listing */}
         <Products />
+        {/*shop worker: edit or cancel existing listings */}
+        <EditListings />
         <hr />
         {/* volunteer browse & claim */}
         <Browse />
