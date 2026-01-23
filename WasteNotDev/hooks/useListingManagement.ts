@@ -5,7 +5,7 @@ import { useState, useEffect } from 'react';
 import { listingService } from '../services/listingService';
 import type { Listing } from '../services/types';
 
-export const useListingManagement = (branchId: string) => {
+export const useListingManagement = (branchId: string, userBranchId: string) => {
   const [listings, setListings] = useState<Listing[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
@@ -33,7 +33,7 @@ export const useListingManagement = (branchId: string) => {
   const updateItem = async (listingId: string, listingLineItemId: string, quantity: number) => {
     try {
       await listingService.updateItem({
-        user_branch_id: branchId,
+        user_branch_id: userBranchId,
         listing_id: listingId,
         items: [{ listing_line_item_id: listingLineItemId, quantity }],
       });
@@ -47,7 +47,7 @@ export const useListingManagement = (branchId: string) => {
   const cancelListing = async (listingId: string, items: Array<{ listing_line_item_id: string; quantity: number }>) => {
     try {
       await listingService.cancel({
-        user_branch_id: branchId,
+        user_branch_id: userBranchId,
         listing_id: listingId,
         items,
       });
