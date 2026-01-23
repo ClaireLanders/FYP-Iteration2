@@ -1,4 +1,6 @@
-// app/_layout.tsx
+// this page is the
+// This page is adapted for my project,  from the default Expo _layout.tsx page ()
+
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';

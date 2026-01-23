@@ -1,4 +1,3 @@
-// hooks/useListingManagement.ts
 // Hook for managing listings (edit/cancel)
 
 import { useState, useEffect } from 'react';

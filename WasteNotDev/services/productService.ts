@@ -6,7 +6,7 @@ import type { Product } from './types';
 
 export const productService = {
   /**
-   * Get all products available for a specific branch
+   * Getting all products available for a specific branch
    */
   getByBranch: async (branchId: string): Promise<Product[]> => {
     const response = await api.get('/get_products',
